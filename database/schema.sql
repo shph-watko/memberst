@@ -302,3 +302,13 @@ INSERT OR IGNORE INTO store_settings(key,value) VALUES
 ('privacy_policy',''),
 ('terms_of_service',''),
 ('refund_policy','');
+
+CREATE TABLE IF NOT EXISTS withdrawal_earning_allocations (
+  id TEXT PRIMARY KEY,
+  withdrawal_id TEXT NOT NULL REFERENCES withdrawals(id) ON DELETE CASCADE,
+  earning_id TEXT NOT NULL REFERENCES agent_earnings(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL CHECK(amount > 0),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(withdrawal_id, earning_id)
+);
+CREATE INDEX IF NOT EXISTS idx_withdrawal_allocations_earning ON withdrawal_earning_allocations(earning_id);
