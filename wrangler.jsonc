@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "memberst",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": [],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "memberst-db",
+      "database_id": "117f4c21-6838-4f15-a868-2bb1e5e4176c"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "memberst-assets"
+    }
+  ]
+}
