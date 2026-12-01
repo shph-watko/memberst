@@ -267,6 +267,7 @@ async function api(req,env,ctx){
     await run(env,"INSERT INTO contact_messages(id,user_id,name,email,subject,message,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",uid(),user?.id||null,clean(b.name).slice(0,120),clean(b.email).slice(0,160),clean(b.subject).slice(0,200),clean(b.message).slice(0,5000),now(),now());
     ctx.waitUntil(notifyAdmins(env,"มีข้อความติดต่อใหม่",clean(b.subject),"/?page=admin-contact"));return json({ok:true},201);
   }
+  if(method==="GET"&&path.startsWith("/api/files/"))return fileResponse(req,env,user,path.split("/").pop());
   if(!user)return fail(401);
   if(method==="PUT"&&path==="/api/profile"){
     const b=await parse(req),name=clean(b.name).slice(0,100);if(!name)return fail(400);
@@ -277,6 +278,12 @@ async function api(req,env,ctx){
   if(method==="POST"&&path==="/api/orders")return createOrder(req,env,user,ctx);
   if(method==="GET"&&path.startsWith("/api/orders/")){
     const oid=path.split("/").pop(),o=await one(env,"SELECT * FROM orders WHERE id=?",oid);if(!o||(o.user_id!==user.id&&!roles(user)))return fail(404);
+    if(roles(user)){
+      const customer=await one(env,"SELECT name AS customer_name,email AS customer_email FROM users WHERE id=?",o.user_id);
+      Object.assign(o,customer||{});
+    }
+    const slip=o.slip_key?await one(env,"SELECT id FROM uploads WHERE object_key=?",o.slip_key):null;
+    o.slip_file_id=slip?.id||null;
     const items=await many(env,"SELECT * FROM order_items WHERE order_id=?",oid),events=await many(env,"SELECT e.*,u.name AS actor_name FROM order_events e LEFT JOIN users u ON u.id=e.actor_user_id WHERE e.order_id=? ORDER BY e.created_at",oid);
     return json({order:o,items,events,qr:o.payment_status==="pending"?promptpay(await setting(env,"promptpay_id",""),await setting(env,"promptpay_type","phone"),o.total):""});
   }
@@ -289,7 +296,6 @@ async function api(req,env,ctx){
     ctx.waitUntil(smtpSend(env,user.email,"ได้รับหลักฐานการชำระเงินแล้ว","<p>ได้รับสลิปสำหรับคำสั่งซื้อ "+escapeHtml(o.order_code)+" แล้ว กรุณารอการตรวจสอบ</p>"));
     return json({ok:true});
   }
-  if(method==="GET"&&path.startsWith("/api/files/"))return fileResponse(req,env,user,path.split("/").pop());
   if(method==="GET"&&path==="/api/notifications"){
     const rows=await many(env,"SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 100",user.id);return json({notifications:rows,unread:rows.filter(x=>!x.read_at).length});
   }
@@ -395,10 +401,12 @@ async function api(req,env,ctx){
   }
   if(method==="DELETE"&&path.match(/^\/api\/admin\/announcements\/[^/]+$/)){await run(env,"DELETE FROM announcements WHERE id=?",path.split("/").pop());return json({ok:true});}
   if(method==="GET"&&path==="/api/admin/settings"){
+    if(user.role!=="super_admin")return fail(403);
     const keys=["store_name","store_tagline","store_email","store_phone","store_contact_url","promptpay_id","promptpay_type","promptpay_name","smtp_email","smtp_enabled","smtp_admin_recipients","agent_withdraw_minimum","order_payment_minutes","member_points_enabled","member_points_rate","store_notice","privacy_policy","terms_of_service","refund_policy","owner_email"];
     const out={};for(const k of keys)out[k]=await setting(env,k,"");out.smtp_password_set=!!(await setting(env,"smtp_password_encrypted",""));out.google_client_id_set=!!(await setting(env,"google_client_id",""));return json({settings:out});
   }
   if(method==="POST"&&path==="/api/admin/settings"){
+    if(user.role!=="super_admin")return fail(403);
     const b=await parse(req),keys=["store_name","store_tagline","store_email","store_phone","store_contact_url","promptpay_id","promptpay_type","promptpay_name","smtp_email","smtp_enabled","smtp_admin_recipients","agent_withdraw_minimum","order_payment_minutes","member_points_enabled","member_points_rate","store_notice","privacy_policy","terms_of_service","refund_policy"];
     for(const k of keys)if(Object.hasOwn(b,k))await putSetting(env,k,typeof b[k]==="boolean"?String(b[k]):clean(b[k]),user.id);
     if(b.smtp_app_password)await putSetting(env,"smtp_password_encrypted",await encrypt(env,String(b.smtp_app_password).replace(/\s/g,"")),user.id);
