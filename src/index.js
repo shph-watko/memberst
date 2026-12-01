@@ -132,7 +132,7 @@ async function smtpSend(env,to,subject,html) {
 }
 async function emailStatus(env,order,user){
   const labels={pending:"กรุณาชำระเงิน",review:"กำลังตรวจสอบการชำระเงิน",paid:"ชำระเงินเรียบร้อยแล้ว",rejected:"ไม่สามารถยืนยันการชำระเงินได้",cancelled:"คำสั่งซื้อถูกยกเลิก",refunded:"ดำเนินการคืนเงินแล้ว"};
-  const work={waiting:"รอร้านค้าดำเนินการ",processing:"กำลังดำเนินการให้คุณ",need_info:"กรุณาติดต่อร้านค้าเพื่อให้ข้อมูลเพิ่มเติม",game_done:"เติมเกมเรียบร้อยแล้ว",email_done:"ดำเนินการเกี่ยวกับอีเมลเรียบร้อยแล้ว",delivered:"ส่งมอบสินค้าเรียบร้อยแล้ว",completed:"คำสั่งซื้อเสร็จสมบูรณ์",failed:"ไม่สามารถดำเนินการได้",cancelled:"คำสั่งซื้อถูกยกเลิก"};
+  const work={waiting:"รอร้านค้าดำเนินการ",processing:"กำลังดำเนินการให้คุณ",need_info:"กรุณาติดต่อร้านค้าเพื่อให้ข้อมูลเพิ่มเติม",game_done:"เติมเกมเสร็จแล้ว",email_done:"ดึงอีเมลแล้ว",delivered:"ส่งมอบสินค้าเรียบร้อยแล้ว",completed:"คำสั่งซื้อเสร็จสมบูรณ์",failed:"ไม่สามารถดำเนินการได้",cancelled:"คำสั่งซื้อถูกยกเลิก"};
   const message=(labels[order.payment_status]||"")+ " • "+(work[order.fulfillment_status]||"");
   await notify(env,user.id,"อัปเดตคำสั่งซื้อ "+order.order_code,message,"order","/?page=orders");
   await smtpSend(env,user.email,"อัปเดตคำสั่งซื้อ "+order.order_code,"<h2>อัปเดตคำสั่งซื้อ ormorstore</h2><p>หมายเลข "+escapeHtml(order.order_code)+"</p><p>"+escapeHtml(message)+"</p>");
