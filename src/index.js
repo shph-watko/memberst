@@ -73,10 +73,16 @@ async function googleClaims(token,clientId) {
 function safeName(v){return String(v||"file").replace(/[\\/\r\n\0]/g,"_").replace(/[^\p{L}\p{N}._ -]/gu,"_").slice(0,120)||"file";}
 function cleanHtml(v){
   let s=String(v||"").slice(0,500000);
-  s=s.replace(/<\s*(script|style|iframe|object|embed|form|input|button|textarea|video|audio)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,"");
-  s=s.replace(/<\s*(script|style|iframe|object|embed|form|input|button|textarea|video|audio)[^>]*\/?\s*>/gi,"");
+  s=s.replace(/<\s*(script|style|iframe|object|embed|form|input|button|textarea|video|audio|svg|math)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,"");
+  s=s.replace(/<\s*(script|style|iframe|object|embed|form|input|button|textarea|video|audio|svg|math)[^>]*\/?\s*>/gi,"");
   s=s.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,"");
-  s=s.replace(/(href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,'$1="#"').replace(/data:text\/html/gi,"");
+  s=s.replace(/\s+(href|src)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,(all,attr,value)=>{
+    const url=value.replace(/^["']|["']$/g,"").trim();
+    if(/^(javascript|vbscript|data):/i.test(url))return "";
+    if(attr.toLowerCase()==="src" && !(/^(https?:|\/|\.\/|\.\.\/)/i.test(url)))return "";
+    return " "+attr+"="+value;
+  });
+  s=s.replace(/data:text\/html/gi,"");
   return s;
 }
 function disposition(name,inline){const n=safeName(name);return (inline?"inline":"attachment")+"; filename=\""+n.replace(/[";]/g,"_")+"\"; filename*=UTF-8''"+encodeURIComponent(n);}
@@ -305,8 +311,10 @@ async function api(req,env,ctx){
     const profile=await one(env,"SELECT * FROM agent_profiles WHERE user_id=?",user.id);if(!profile)return json({profile:null,earnings:[],withdrawals:[]});
     const earnings=await many(env,"SELECT e.*,o.order_code FROM agent_earnings e JOIN orders o ON o.id=e.order_id WHERE e.agent_user_id=? ORDER BY e.created_at DESC",user.id),withdrawals=await many(env,"SELECT * FROM withdrawals WHERE agent_user_id=? ORDER BY created_at DESC",user.id);
     const customers=await one(env,"SELECT COUNT(*) AS n FROM agent_referrals WHERE agent_user_id=?",user.id),sales=await one(env,"SELECT COALESCE(SUM(o.total),0) AS total,COUNT(*) AS count FROM orders o JOIN agent_referrals r ON r.referred_user_id=o.user_id WHERE r.agent_user_id=? AND o.payment_status='paid'",user.id);
-    const available=earnings.filter(e=>["available","approved"].includes(e.status)).reduce((a,e)=>a+e.amount,0)-withdrawals.filter(w=>["pending","approved"].includes(w.status)).reduce((a,w)=>a+w.amount,0);
-    return json({profile,earnings,withdrawals,customers:customers.n,sales,available:Math.max(0,available)});
+    const alloc=await one(env,"SELECT COALESCE(SUM(a.amount),0) AS n FROM withdrawal_earning_allocations a JOIN withdrawals w ON w.id=a.withdrawal_id WHERE w.agent_user_id=? AND w.status!='rejected'",user.id);
+    const earned=earnings.filter(e=>["available","approved","paid"].includes(e.status)).reduce((a,e)=>a+e.amount,0);
+    const available=Math.max(0,earned-(alloc?.n||0));
+    return json({profile,earnings,withdrawals,customers:customers.n,sales,available});
   }
   if(method==="POST"&&path==="/api/agent/apply"){
     const b=await parse(req);if(await one(env,"SELECT user_id FROM agent_profiles WHERE user_id=?",user.id))return fail(400);
@@ -317,11 +325,17 @@ async function api(req,env,ctx){
   if(method==="POST"&&path==="/api/agent/withdrawals"){
     const b=await parse(req),amount=Math.floor(Number(b.amount)),profile=await one(env,"SELECT * FROM agent_profiles WHERE user_id=? AND status='active'",user.id);
     if(!profile||!Number.isFinite(amount)||amount<profile.minimum_withdrawal)return fail(400);
-    const total=await one(env,"SELECT COALESCE(SUM(amount),0) AS n FROM agent_earnings WHERE agent_user_id=? AND status IN ('available','approved')",user.id),reserved=await one(env,"SELECT COALESCE(SUM(amount),0) AS n FROM withdrawals WHERE agent_user_id=? AND status IN ('pending','approved')",user.id);
-    if(amount>total.n-reserved.n)return fail(400);
     const bank={bank_name:clean(b.bank_name||profile.bank_name),account_name:clean(b.account_name||profile.bank_account_name),account_no:clean(b.account_no||profile.bank_account_no)};
     if(!bank.account_no||!bank.account_name)return fail(400);
-    await run(env,"INSERT INTO withdrawals(id,agent_user_id,amount,status,bank_info_json,created_at,updated_at) VALUES(?,?,?,'pending',?,?,?)",uid(),user.id,amount,JSON.stringify(bank),now(),now());
+    const eligible=await many(env,"SELECT e.id,e.amount,COALESCE((SELECT SUM(a.amount) FROM withdrawal_earning_allocations a JOIN withdrawals w ON w.id=a.withdrawal_id WHERE a.earning_id=e.id AND w.status!='rejected'),0) AS allocated FROM agent_earnings e WHERE e.agent_user_id=? AND e.status IN ('available','approved','paid') ORDER BY e.created_at,e.id",user.id);
+    let remaining=amount;
+    const allocations=[];
+    for(const e of eligible){const free=Math.max(0,e.amount-e.allocated);if(free<=0)continue;const take=Math.min(free,remaining);allocations.push({earning_id:e.id,amount:take});remaining-=take;if(remaining===0)break;}
+    if(remaining>0)return fail(400);
+    const wid=uid(),stamp=now();
+    const statements=[env.DB.prepare("INSERT INTO withdrawals(id,agent_user_id,amount,status,bank_info_json,created_at,updated_at) VALUES(?,?,?,'pending',?,?,?)").bind(wid,user.id,amount,JSON.stringify(bank),stamp,stamp)];
+    for(const item of allocations)statements.push(env.DB.prepare("INSERT INTO withdrawal_earning_allocations(id,withdrawal_id,earning_id,amount,created_at) VALUES(?,?,?,?,?)").bind(uid(),wid,item.earning_id,item.amount,stamp));
+    await env.DB.batch(statements);
     ctx.waitUntil(notifyAdmins(env,"มีคำขอถอนเงินตัวแทน",user.name+" ขอถอนเงิน "+amount+" บาท","/?page=admin-withdrawals"));return json({ok:true},201);
   }
   if(path.startsWith("/api/admin/")&&!roles(user))return fail(403);
@@ -346,9 +360,16 @@ async function api(req,env,ctx){
     const q=clean(url.searchParams.get("q"));const rows=q?await many(env,"SELECT id,email,name,role,status,phone,created_at FROM users WHERE email LIKE ? OR name LIKE ? ORDER BY created_at DESC LIMIT 300","%"+q+"%","%"+q+"%"):await many(env,"SELECT id,email,name,role,status,phone,created_at FROM users ORDER BY created_at DESC LIMIT 300");return json({members:rows});
   }
   if(method==="POST"&&path.match(/^\/api\/admin\/members\/[^/]+$/)){
-    const mid=path.split("/").pop(),b=await parse(req),role=["member","agent","admin","super_admin"].includes(b.role)?b.role:null,status=["active","suspended"].includes(b.status)?b.status:null;
-    if(mid===user.id&&role&&role!=="super_admin")return fail(400);
-    await run(env,"UPDATE users SET role=COALESCE(?,role),status=COALESCE(?,status),updated_at=? WHERE id=?",role,status,now(),mid);await audit(env,user,"update_member","user",mid,{role,status});return json({ok:true});
+    const mid=path.split("/").pop(),b=await parse(req);
+    const role=["member","agent","admin","super_admin"].includes(b.role)?b.role:null,status=["active","suspended"].includes(b.status)?b.status:null;
+    if(role!==null&&user.role!=="super_admin")return fail(403);
+    if(mid===user.id&&status==="suspended")return fail(400);
+    if(mid===user.id&&role!==null&&role!=="super_admin")return fail(400);
+    const target=await one(env,"SELECT role FROM users WHERE id=?",mid);
+    if(!target)return fail(404);
+    if(target.role==="super_admin"&&user.role!=="super_admin")return fail(403);
+    await run(env,"UPDATE users SET role=COALESCE(?,role),status=COALESCE(?,status),updated_at=? WHERE id=?",role,status,now(),mid);
+    await audit(env,user,"update_member","user",mid,{role,status});return json({ok:true});
   }
   if(method==="GET"&&path==="/api/admin/products")return json({products:await many(env,"SELECT * FROM products ORDER BY created_at DESC")});
   if(method==="POST"&&path==="/api/admin/products"){
@@ -361,7 +382,7 @@ async function api(req,env,ctx){
   if(method==="DELETE"&&path.match(/^\/api\/admin\/products\/[^/]+$/)){await run(env,"UPDATE products SET active=0,updated_at=? WHERE id=?",now(),path.split("/").pop());return json({ok:true});}
   if(method==="GET"&&path==="/api/admin/categories")return json({categories:await many(env,"SELECT * FROM categories ORDER BY sort_order,name")});
   if(method==="POST"&&path==="/api/admin/categories"){
-    const b=await parse(req),cid=clean(b.id)||uid(),slug=clean(b.slug)||clean(b.name).toLowerCase().replace(/[^a-z0-9]+/g,"-");
+    const b=await parse(req),cid=clean(b.id)||uid(),slug=clean(b.slug)||("category-"+cid.slice(0,8));
     if(!clean(b.name))return fail(400);const exists=await one(env,"SELECT id FROM categories WHERE id=?",cid);
     if(exists)await run(env,"UPDATE categories SET name=?,slug=?,description=?,sort_order=?,active=?,image_key=? WHERE id=?",clean(b.name),slug,clean(b.description),Number(b.sort_order)||0,b.active===false?0:1,clean(b.image_key),cid);
     else await run(env,"INSERT INTO categories(id,name,slug,description,sort_order,active,image_key) VALUES(?,?,?,?,?,?,?)",cid,clean(b.name),slug,clean(b.description),Number(b.sort_order)||0,b.active===false?0:1,clean(b.image_key));
@@ -381,7 +402,7 @@ async function api(req,env,ctx){
     const wid=path.split("/").pop(),b=await parse(req),w=await one(env,"SELECT * FROM withdrawals WHERE id=?",wid);
     if(!w||!["approved","rejected","paid"].includes(b.status)||["paid","rejected"].includes(w.status))return fail(400);
     await run(env,"UPDATE withdrawals SET status=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?",b.status,clean(b.note),user.id,now(),now(),wid);
-    if(b.status==="paid")await run(env,"UPDATE agent_earnings SET status='paid' WHERE agent_user_id=? AND status IN ('available','approved') AND created_at<=(SELECT created_at FROM withdrawals WHERE id=?)",w.agent_user_id,wid);
+    if(b.status==="paid")await run(env,"UPDATE agent_earnings SET status='paid' WHERE id IN (SELECT e.id FROM agent_earnings e LEFT JOIN withdrawal_earning_allocations a ON a.earning_id=e.id LEFT JOIN withdrawals w ON w.id=a.withdrawal_id AND w.status='paid' WHERE e.agent_user_id=? GROUP BY e.id,e.amount HAVING COALESCE(SUM(a.amount),0)>=e.amount)",w.agent_user_id);
     await notify(env,w.agent_user_id,"อัปเดตคำขอถอนเงิน","คำขอถอนเงิน "+w.amount+" บาท: "+b.status,"agent","/?page=agent");await audit(env,user,"update_withdrawal","withdrawal",wid,{status:b.status});return json({ok:true});
   }
   if(method==="GET"&&path==="/api/admin/announcements")return json({announcements:await many(env,"SELECT * FROM announcements ORDER BY homepage_first DESC,created_at DESC")});
