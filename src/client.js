@@ -70,7 +70,7 @@ async function renderHome(){
   const [p,c,a]=await Promise.all([api("/api/products"),api("/api/categories"),api("/api/announcements")]);
   state.products=p.products;state.categories=c.categories;state.announcements=a.announcements;
   const first=state.announcements.find(x=>x.homepage_first)||state.announcements[0];
-  $("#app").innerHTML='<section class="hero"><div><span class="badge">WELCOME TO ORMORSTORE</span><h1>สินค้าดิจิทัล<br>เลือกง่าย สั่งซื้อสบาย</h1><p>รวมแอปพรีเมียม บริการเติมเกม และฟอนต์ไว้ในที่เดียว พร้อมติดตามทุกคำสั่งซื้อได้จากบัญชีสมาชิก</p><div class="row wrap">'+btn('<i data-lucide="shopping-bag"></i> เลือกซื้อสินค้า',"page")+'<button class="btn cream" data-action="page" data-page="announcements"><i data-lucide="megaphone"></i> ข่าวสารร้านค้า</button></div></div><div class="hero-art"><span>ormorstore</span></div></section>'+
+  $("#app").innerHTML='<section class="hero"><div><span class="badge">WELCOME TO ORMORSTORE</span><h1>สินค้าดิจิทัล<br>เลือกง่าย สั่งซื้อสบาย</h1><p>รวมแอปพรีเมียม บริการเติมเกม และฟอนต์ไว้ในที่เดียว พร้อมติดตามทุกคำสั่งซื้อได้จากบัญชีสมาชิก</p><div class="row wrap">'+'<button class="btn" data-action="page" data-page="products"><i data-lucide="shopping-bag"></i> เลือกซื้อสินค้า</button>'+'<button class="btn cream" data-action="page" data-page="announcements"><i data-lucide="megaphone"></i> ข่าวสารร้านค้า</button></div></div><div class="hero-art"><span>ormorstore</span></div></section>'+
   (first?'<section class="section"><div class="section-head"><h2>ประกาศจากร้าน</h2>'+btn("ดูทั้งหมด","page","ghost",'data-page="announcements"')+'</div><div class="announcement '+(first.important?"important":"")+'"><div class="announce-icon"><i data-lucide="'+(first.important?"badge-alert":"megaphone")+'"></i></div><div style="flex:1"><div class="row wrap">'+(first.important?badge("สำคัญ","amber"):"")+(first.homepage_first?badge("ประกาศหน้าแรก"):"")+'</div><h3>'+esc(first.title)+'</h3><p>'+esc(first.excerpt||first.content_text||"")+'</p><button class="btn ghost small" data-action="announcement-detail" data-id="'+first.id+'">อ่านประกาศ <i data-lucide="arrow-right"></i></button></div></div></section>':'')+
   '<section class="section"><div class="section-head"><h2>เลือกหมวดหมู่</h2></div><div class="grid two">'+state.categories.map(x=>'<button class="card row" data-action="category" data-id="'+x.id+'" style="text-align:left"><div class="announce-icon"><i data-lucide="'+(x.slug==="games"?"gamepad-2":x.slug==="fonts"?"type":x.slug==="apps"?"app-window":"layers")+'"></i></div><div><b>'+esc(x.name)+'</b><div class="small muted">'+esc(x.description||"ดูรายการสินค้า")+'</div></div><i data-lucide="chevron-right"></i></button>').join("")+'</div></section>'+
   '<section class="section"><div class="section-head"><h2>สินค้าแนะนำ</h2>'+btn("ดูสินค้าทั้งหมด","page","ghost",'data-page="products"')+'</div><div class="grid">'+productCards(state.products.filter(x=>x.featured||x.bestseller).slice(0,3).length?state.products.filter(x=>x.featured||x.bestseller).slice(0,3):state.products.slice(0,3))+'</div></section>';
@@ -304,7 +304,7 @@ async function handleSubmit(e){
     }
     if(type==="productForm"){
       let imageKey=f.dataset.imageKey||"";
-      const img=f.querySelector('[name="image"]').files[0];if(img){const data=new FormData();data.append("file",img);data.append("purpose","product_image");const up=await api("/api/admin/uploads",{method:"POST",body:data});imageKey=up.file.object_key;}
+      const img=f.querySelector('[name="image"]').files[0];if(img){const data=new FormData();data.append("file",img);data.append("purpose","product_image");const up=await api("/api/admin/uploads",{method:"POST",body:data});imageKey=up.file.id;}
       let buyer=[];try{buyer=JSON.parse(fd.get("buyer_fields")||"[]");if(!Array.isArray(buyer))throw 0;}catch{toast("รูปแบบข้อมูลที่ลูกค้าต้องกรอกไม่ถูกต้อง","error");return;}
       const p={id:f.dataset.id||undefined,name:fd.get("name"),sku:fd.get("sku"),category_id:fd.get("category_id"),price:fd.get("price"),agent_price:fd.get("agent_price"),cost:fd.get("cost"),product_type:fd.get("product_type"),short_description:fd.get("short_description"),description:fd.get("description"),image_key:imageKey,delivery_notes:fd.get("delivery_notes"),buyer_fields:buyer,active:fd.has("active"),featured:fd.has("featured"),bestseller:fd.has("bestseller")};
       await api("/api/admin/products",{method:"POST",body:p});toast("บันทึกสินค้าแล้ว");closeModal();await renderAdminProducts();return;
@@ -346,7 +346,7 @@ document.addEventListener("click",async e=>{
     if(a==="preview-file")return pdfModal(id);
     if(a==="logout"){await api("/api/auth/logout",{method:"POST"});state.user=null;nav();toast("ออกจากระบบแล้ว");return go("home");}
     if(a==="read-all"){await api("/api/notifications/read-all",{method:"POST"});toast("ทำเครื่องหมายอ่านแล้ว");return renderNotifications();}
-    if(a==="category"){return go("products");}
+    if(a==="category"){const target=el.dataset.id;await go("products");$("#categoryFilter").value=target;filterProducts();return;}
     if(a==="admin-order")return adminOrder(id);
     if(a==="new-product")return productForm();
     if(a==="edit-product"){const p=state.adminProducts.find(x=>x.id===id);return productForm(p||{});}
