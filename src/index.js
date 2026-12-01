@@ -288,6 +288,10 @@ async function api(req,env,ctx){
     if(roles(user)){
       const customer=await one(env,"SELECT name AS customer_name,email AS customer_email FROM users WHERE id=?",o.user_id);
       Object.assign(o,customer||{});
+    } else {
+      delete o.slip_key;
+      delete o.assigned_admin;
+      delete o.agent_user_id;
     }
     const slip=o.slip_key?await one(env,"SELECT id FROM uploads WHERE object_key=?",o.slip_key):null;
     o.slip_file_id=slip?.id||null;
