@@ -79,7 +79,7 @@ function cleanHtml(v){
   s=s.replace(/(href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,'$1="#"').replace(/data:text\/html/gi,"");
   return s;
 }
-function disposition(name,inline){const n=safeName(name);return (inline?"inline":"attachment")+'; filename="'+n.replace(/[";]/g,"_")+'"; filename*=UTF-8\\'\\''+encodeURIComponent(n);}
+function disposition(name,inline){const n=safeName(name);return (inline?"inline":"attachment")+"; filename=\""+n.replace(/[";]/g,"_")+"\"; filename*=UTF-8''"+encodeURIComponent(n);}
 function b64(bytes){let bin="";for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(bin);}
 function b64Text(s){return b64(new TextEncoder().encode(s));}
 async function encrypt(env,value){
