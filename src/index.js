@@ -37,10 +37,11 @@ async function notify(env,userId,title,message,type="info",target=null) {
 }
 async function notifyAdmins(env,title,message,target) {
   const admins=await many(env,"SELECT id,email FROM users WHERE role IN ('admin','super_admin') AND status='active'");
-  for(const a of admins) {
-    await notify(env,a.id,title,message,"admin",target);
-    sendEmail(env,a.email,title,"<p>"+escapeHtml(message)+"</p>").catch(()=>{});
-  }
+  const recipients=new Set(admins.map(a=>a.email).filter(Boolean));
+  const configured=(await setting(env,"smtp_admin_recipients","")).split(/[;,\s]+/).map(x=>x.trim()).filter(x=>x.includes("@"));
+  configured.forEach(x=>recipients.add(x));
+  for(const a of admins)await notify(env,a.id,title,message,"admin",target);
+  for(const email of recipients)sendEmail(env,email,title,"<p>"+escapeHtml(message)+"</p>").catch(()=>{});
 }
 function tlv(tag,value){const s=String(value);return tag+String(s.length).padStart(2,"0")+s;}
 function crc16(s){let crc=65535;for(let i=0;i<s.length;i++){crc^=s.charCodeAt(i)<<8;for(let j=0;j<8;j++)crc=(crc&32768)?((crc<<1)^0x1021):(crc<<1);crc&=65535;}return crc.toString(16).toUpperCase().padStart(4,"0");}
@@ -319,7 +320,7 @@ async function api(req,env,ctx){
   if(method==="POST"&&path==="/api/agent/apply"){
     const b=await parse(req);if(await one(env,"SELECT user_id FROM agent_profiles WHERE user_id=?",user.id))return fail(400);
     const code=("AG"+user.id.replace(/-/g,"").slice(0,8)).toUpperCase();
-    await run(env,"INSERT INTO agent_profiles(user_id,agent_code,status,reason,bank_name,bank_account_name,bank_account_no,commission_type,commission_value,minimum_withdrawal,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",user.id,code,"pending",clean(b.reason),clean(b.bank_name),clean(b.bank_account_name),clean(b.bank_account_no),"percent",0,100,now());
+    await run(env,"INSERT INTO agent_profiles(user_id,agent_code,status,reason,bank_name,bank_account_name,bank_account_no,commission_type,commission_value,minimum_withdrawal,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",user.id,code,"pending",clean(b.reason),clean(b.bank_name),clean(b.bank_account_name),clean(b.bank_account_no),"percent",0,Math.max(1,Number(await setting(env,"agent_withdraw_minimum","100"))||100),now());
     ctx.waitUntil(notifyAdmins(env,"มีคำขอสมัครตัวแทนใหม่",user.name+" ส่งคำขอสมัครตัวแทน","/?page=admin-agents"));return json({ok:true},201);
   }
   if(method==="POST"&&path==="/api/agent/withdrawals"){
@@ -402,7 +403,7 @@ async function api(req,env,ctx){
     const wid=path.split("/").pop(),b=await parse(req),w=await one(env,"SELECT * FROM withdrawals WHERE id=?",wid);
     if(!w||!["approved","rejected","paid"].includes(b.status)||["paid","rejected"].includes(w.status))return fail(400);
     await run(env,"UPDATE withdrawals SET status=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?",b.status,clean(b.note),user.id,now(),now(),wid);
-    if(b.status==="paid")await run(env,"UPDATE agent_earnings SET status='paid' WHERE id IN (SELECT e.id FROM agent_earnings e LEFT JOIN withdrawal_earning_allocations a ON a.earning_id=e.id LEFT JOIN withdrawals w ON w.id=a.withdrawal_id AND w.status='paid' WHERE e.agent_user_id=? GROUP BY e.id,e.amount HAVING COALESCE(SUM(a.amount),0)>=e.amount)",w.agent_user_id);
+    if(b.status==="paid")await run(env,"UPDATE agent_earnings SET status='paid' WHERE id IN (SELECT e.id FROM agent_earnings e LEFT JOIN withdrawal_earning_allocations a ON a.earning_id=e.id LEFT JOIN withdrawals w ON w.id=a.withdrawal_id AND w.status='paid' WHERE e.agent_user_id=? GROUP BY e.id,e.amount HAVING COALESCE(SUM(CASE WHEN w.status='paid' THEN a.amount ELSE 0 END),0)>=e.amount)",w.agent_user_id);
     await notify(env,w.agent_user_id,"อัปเดตคำขอถอนเงิน","คำขอถอนเงิน "+w.amount+" บาท: "+b.status,"agent","/?page=agent");await audit(env,user,"update_withdrawal","withdrawal",wid,{status:b.status});return json({ok:true});
   }
   if(method==="GET"&&path==="/api/admin/announcements")return json({announcements:await many(env,"SELECT * FROM announcements ORDER BY homepage_first DESC,created_at DESC")});
